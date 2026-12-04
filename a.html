@@ -206,26 +206,40 @@ function createSizeStore(catalog) {
   const key = 'dailyfit-size-admin-v1';
   const number = value => value !== '' && value !== null && value !== undefined && Number.isFinite(Number(value)) && Number(value) >= 1 && Number(value) <= 200;
   const date = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+  // Preserve the storefront's existing rounding to the nearest 100 won.
+  function sellingPrice(regular, discount) {
+    if (regular === '' || discount === '' || !Number.isSafeInteger(Number(regular)) || Number(regular) < 1 || !Number.isFinite(Number(discount)) || Number(discount) < 0 || Number(discount) > 100) return '';
+    return Number(discount) === 0 ? Number(regular) : Math.min(Number(regular), Math.round(Number(regular) * (1 - Number(discount) / 100) / 100) * 100);
+  }
+  function defaultPricing(p, draft) {
+    const pricing = {regular:p.price, discount:p.discount, sale:sellingPrice(p.price,p.discount)};
+    return draft ? Object.fromEntries(Object.entries(pricing).map(([key,value]) => [key,String(value)])) : pricing;
+  }
+  function pricingValid(pricing) {
+    return pricing && sellingPrice(pricing.regular, pricing.discount) !== '' && pricing.sale !== '' && Number(pricing.sale) === sellingPrice(pricing.regular, pricing.discount);
+  }
   function errors(value, p) {
     const values = p.sizes.flatMap(size => value.measure.rows[size]).concat(value.model.height, value.model.weight);
-    return {missing: values.some(v => v === '' || v === null || v === undefined) || !p.sizes.includes(value.model.size) || !value.start || !value.end,
+    return {missing: values.some(v => v === '' || v === null || v === undefined) || !p.sizes.includes(value.model.size) || !value.start || !value.end || Object.values(value.pricing).some(v => v === ''),
+      pricing: !pricingValid(value.pricing),
       number: values.some(v => v !== '' && v !== null && v !== undefined && !number(v)),
       date: Boolean((value.start && !date(value.start)) || (value.end && !date(value.end)) || (value.start && value.end && value.start > value.end))};
   }
   function normalize(value) {
-    return {...structuredClone(value), measure: value.measure ? {cols: [...value.measure.cols], rows: Object.fromEntries(Object.entries(value.measure.rows).map(([s, row]) => [s, row.map(Number)]))} : null,
+    return {...structuredClone(value), pricing: Object.fromEntries(Object.entries(value.pricing).map(([key,v]) => [key,Number(v)])), measure: value.measure ? {cols: [...value.measure.cols], rows: Object.fromEntries(Object.entries(value.measure.rows).map(([s, row]) => [s, row.map(Number)]))} : null,
       model: value.model ? {height:Number(value.model.height),weight:Number(value.model.weight),size:value.model.size} : null};
   }
   function seed() {
     return {version:1, revision:0, items:Object.fromEntries(catalog.map(p => [p.itemId, {
       status: p.measure || p.model ? '검수 완료' : '미입력', note:'',
       draft:{measure:{cols:p.cols, rows:Object.fromEntries(p.sizes.map(s => [s, p.cols.map((_,i) => String(p.measure?.rows[s]?.[i] ?? ''))]))},
-        model:{height:String(p.model?.height ?? ''),weight:String(p.model?.weight ?? ''),size:p.model?.size ?? ''},start:'',end:''},
-      published:p.measure || p.model ? {measure:p.measure,model:p.model,start:'',end:''} : null
+        model:{height:String(p.model?.height ?? ''),weight:String(p.model?.weight ?? ''),size:p.model?.size ?? ''},start:'',end:'',pricing:defaultPricing(p,true)},
+      published:p.measure || p.model ? {measure:p.measure,model:p.model,start:'',end:'',pricing:defaultPricing(p,false)} : null
     }]))};
   }
   function shape(value, p, draft) {
     if (!value || typeof value !== 'object' || typeof value.start !== 'string' || typeof value.end !== 'string') return false;
+    if (!value.pricing || !['regular','discount','sale'].every(key => typeof value.pricing[key] === (draft ? 'string' : 'number')) || (!draft && !pricingValid(value.pricing))) return false;
     const measure = value.measure;
     if (draft && !measure) return false;
     if (measure && (JSON.stringify(measure.cols) !== JSON.stringify(p.cols) || !measure.rows || !p.sizes.every(s => Array.isArray(measure.rows[s]) && measure.rows[s].length === p.cols.length && measure.rows[s].every(v => draft ? typeof v === 'string' : typeof v === 'number' && number(v))))) return false;
@@ -236,6 +250,14 @@ function createSizeStore(catalog) {
   function read(raw) {
     if (raw === null) return seed();
     const data = JSON.parse(raw);
+    // Older saved reviews have no pricing fields. Add original catalog prices
+    // without changing their draft, approval status, published sizes or dates.
+    if (data?.version === 1 && data.items) catalog.forEach(p => {
+      const item = data.items[p.itemId];
+      for (const field of ['draft','published']) {
+        if (item?.[field] && !Object.hasOwn(item[field], 'pricing')) item[field].pricing = defaultPricing(p,field === 'draft');
+      }
+    });
     if (data.version !== 1 || !Number.isInteger(data.revision) || !data.items || !catalog.every(p => {
       const item = data.items[p.itemId];
       return item && ['미입력','검수 대기','검수 완료','수정 요청'].includes(item.status) && typeof item.note === 'string' && shape(item.draft,p,true) && (item.published === null || shape(item.published,p,false));
@@ -244,9 +266,9 @@ function createSizeStore(catalog) {
   }
   function today() { const d = new Date(); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'); }
   function visible(item) { const p = item?.published, day = today(); return p && (!p.start || p.start <= day) && (!p.end || p.end >= day) ? p : null; }
-  return {key,read,seed,errors,normalize,number,visible};
+  return {key,read,seed,errors,normalize,number,visible,sellingPrice,pricingValid};
 }
-const sizeCatalog = PRODUCTS.map((p, index) => ({itemId:String(1001+index),id:p.id,sizes:p.sizes.map(s=>s.size),cols:p.measure?.cols || (p.category === '상의' ? ['어깨','가슴','총장'] : p.shape === 'skirt' ? ['허리','총장'] : ['가로','세로']),measure:p.measure,model:p.model}));
+const sizeCatalog = PRODUCTS.map((p, index) => ({itemId:String(1001+index),id:p.id,sizes:p.sizes.map(s=>s.size),cols:p.measure?.cols || (p.category === '상의' ? ['어깨','가슴','총장'] : p.shape === 'skirt' ? ['허리','총장'] : ['가로','세로']),measure:p.measure,model:p.model,price:p.price,discount:p.discount}));
 const sizeStore = createSizeStore(sizeCatalog);
 function publishedProduct(product) {
   let approved = null;
@@ -254,7 +276,7 @@ function publishedProduct(product) {
     const data = sizeStore.read(localStorage.getItem(sizeStore.key));
     approved = sizeStore.visible(data.items[sizeCatalog.find(p=>p.id === product.id).itemId]);
   } catch { /* Invalid or unavailable storage must not expose unreviewed values. */ }
-  return {...product, measure:approved?.measure ?? null, model:approved?.model ?? null};
+  return {...product, measure:approved?.measure ?? null, model:approved?.model ?? null, price:approved?.pricing.regular ?? product.price, discount:approved?.pricing.discount ?? product.discount, approvedSale:approved?.pricing.sale};
 }
 function ModelInfo(p) {
   return p.model ? '<p class="size-guide-note">모델 키 ' + p.model.height + 'cm · 몸무게 ' + p.model.weight + 'kg · 착용 사이즈 ' + p.model.size + '</p>' : '';
@@ -275,7 +297,7 @@ const state = {
 // 3. 공통 도구
 // ===================================================
 const won = (n) => n.toLocaleString("ko-KR") + "원";
-const salePrice = (p) => Math.round(p.price * (100 - p.discount) / 100 / 100) * 100;
+const salePrice = (p) => p.approvedSale ?? sizeStore.sellingPrice(p.price, p.discount);
 const findProduct = (id) => { const p = PRODUCTS.find(p => p.id === id); return p ? publishedProduct(p) : null; };
 const cartCount = () => state.cart.reduce((s, i) => s + i.qty, 0);
 
@@ -324,7 +346,7 @@ function topBar(withBack) {
 // ===================================================
 function HomePage() {
   const cats = ["전체", "상의", "하의", "아우터", "가방"];
-  const list = PRODUCTS.filter((p) => state.category === "전체" || p.category === state.category);
+  const list = PRODUCTS.map(publishedProduct).filter((p) => state.category === "전체" || p.category === state.category);
   return `${topBar(false)}
     <div class="banner"><b>데일리 베이직 위크</b><span>매일 입기 좋은 기본템 최대 30% 할인</span></div>
     <div class="chips">${cats.map((c) => `<button class="chip ${c === state.category ? "on" : ""}" onclick="state.category='${c}'; render()">${c}</button>`).join("")}</div>
@@ -536,7 +558,7 @@ function render() {
 }
 // Refresh customer tabs after approval/reset without losing shopping state.
 function refreshSizeData() {
-  if (state.page !== 'detail') return;
+  if (state.page === 'done') return;
   const opened = document.getElementById('size-guide')?.open;
   const scroll = document.getElementById('size-guide')?.scrollTop || 0;
   render();
