@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>데일리핏 · 운영자 페이지</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#172337;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}button,input,select,textarea{font:inherit}button,a{touch-action:manipulation}button{cursor:pointer;border:1px solid #c6cfdb;border-radius:8px;background:white;color:#172337;padding:10px 16px;font-weight:600}button:disabled{cursor:not-allowed;opacity:.45}button.primary,button[aria-pressed=true]{background:#294d76;color:white;border-color:#294d76}a{color:#294d76}header{background:white;border-bottom:1px solid #dce2ea;padding:18px max(24px,calc((100% - 1140px)/2));display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}header strong{font-size:20px}.roles{display:flex;gap:8px;align-items:center}main{max-width:1188px;margin:auto;padding:32px 24px}h1{font-size:28px;margin:0 0 8px}h2{font-size:19px;margin:0}p{margin:8px 0 20px}.muted{color:#536176}.layout{display:grid;grid-template-columns:270px minmax(0,1fr);gap:24px;align-items:start}.panel{background:white;border:1px solid #dce2ea;border-radius:14px;padding:24px}.products{padding:12px}.product{display:block;width:100%;text-align:left;border-color:transparent;margin:4px 0;padding:14px}.product[aria-current=true]{background:#eef3fa;border-color:#8ca5c5}.product small{display:block;color:#536176;margin-top:4px;font-weight:400}.status{display:inline-block;border-radius:20px;background:#edf1f6;color:#294d76;padding:4px 12px;font-size:14px;font-weight:700}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px}.section{border:0;border-top:1px solid #e4e9ef;padding:20px 0 0;margin:24px 0 0;min-width:0}.section legend{font-size:17px;font-weight:700;padding:0 8px 0 0}label{display:block;font-size:14px;font-weight:600}input,select,textarea{width:100%;padding:10px 12px;margin-top:6px;border:1px solid #b8c4d3;border-radius:6px;background:white;color:#172337;min-height:44px}input:disabled,select:disabled{background:#f5f7fa;color:#536176}input[aria-invalid=true]{border-color:#b42318}input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:3px solid #94b6df;outline-offset:2px}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.dates{grid-template-columns:repeat(2,minmax(0,1fr))}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:8px;border-bottom:1px solid #e4e9ef;font-size:14px}td input{min-width:92px}th[scope=row]{min-width:64px}.error{color:#b42318;font-size:14px;min-height:21px;margin:8px 0 0}.feedback{background:#eef3fa;border-radius:8px;padding:12px 16px;margin-bottom:20px}.feedback:empty{display:none}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:24px}.foot{margin-top:24px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}.note{white-space:pre-wrap;background:#fff7e8;border-left:3px solid #ba751a;padding:12px;margin-top:16px}.summary{font-size:14px;color:#536176;margin-top:16px}.required{font-size:14px;color:#536176;margin:16px 0}.review{margin-top:20px}textarea{resize:vertical} @media(max-width:760px){main{padding:24px 16px}.layout{grid-template-columns:1fr}.products{display:flex;overflow-x:auto}.product{min-width:220px}.panel{padding:18px}.fields{grid-template-columns:1fr}.dates{grid-template-columns:1fr}header{padding:16px}}
+</style>
+</head>
+<body>
+<header><strong>데일리핏 · 운영자 페이지</strong><div class="roles" aria-label="역할 전환"><button id="writer" type="button">작성자</button><button id="reviewer" type="button">검토자</button></div></header>
+<main><h1>상품 사이즈 정보 관리</h1><p class="muted">상품 정보를 작성하고 검수합니다. 승인된 정보가 고객 페이지에 반영됩니다.</p><div id="feedback" class="feedback" role="status" aria-live="polite"></div><div class="layout"><nav id="products" class="panel products" aria-label="상품 목록"></nav><section id="editor" class="panel" aria-label="상품 정보"></section></div><div class="foot"><a href="a.html" target="_blank" rel="noopener">고객 페이지 열기</a><button id="reset" type="button">데이터 초기화</button></div></main>
+<script>
+function createSizeStore(catalog) {
+  const key = 'dailyfit-size-admin-v1';
+  const number = value => value !== '' && value !== null && value !== undefined && Number.isFinite(Number(value)) && Number(value) >= 1 && Number(value) <= 200;
+  const date = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+  function errors(value, p) {
+    const values = p.sizes.flatMap(size => value.measure.rows[size]).concat(value.model.height, value.model.weight);
+    return {missing: values.some(v => v === '' || v === null || v === undefined) || !p.sizes.includes(value.model.size) || !value.start || !value.end,
+      number: values.some(v => v !== '' && v !== null && v !== undefined && !number(v)),
+      date: Boolean((value.start && !date(value.start)) || (value.end && !date(value.end)) || (value.start && value.end && value.start > value.end))};
+  }
+  function normalize(value) {
+    return {...structuredClone(value), measure: value.measure ? {cols: [...value.measure.cols], rows: Object.fromEntries(Object.entries(value.measure.rows).map(([s, row]) => [s, row.map(Number)]))} : null,
+      model: value.model ? {height:Number(value.model.height),weight:Number(value.model.weight),size:value.model.size} : null};
+  }
+  function seed() {
+    return {version:1, revision:0, items:Object.fromEntries(catalog.map(p => [p.itemId, {
+      status: p.measure || p.model ? '검수 완료' : '미입력', note:'',
+      draft:{measure:{cols:p.cols, rows:Object.fromEntries(p.sizes.map(s => [s, p.cols.map((_,i) => String(p.measure?.rows[s]?.[i] ?? ''))]))},
+        model:{height:String(p.model?.height ?? ''),weight:String(p.model?.weight ?? ''),size:p.model?.size ?? ''},start:'',end:''},
+      published:p.measure || p.model ? {measure:p.measure,model:p.model,start:'',end:''} : null
+    }]))};
+  }
+  function shape(value, p, draft) {
+    if (!value || typeof value !== 'object' || typeof value.start !== 'string' || typeof value.end !== 'string') return false;
+    const measure = value.measure;
+    if (draft && !measure) return false;
+    if (measure && (JSON.stringify(measure.cols) !== JSON.stringify(p.cols) || !measure.rows || !p.sizes.every(s => Array.isArray(measure.rows[s]) && measure.rows[s].length === p.cols.length && measure.rows[s].every(v => draft ? typeof v === 'string' : typeof v === 'number' && number(v))))) return false;
+    if (draft && !value.model) return false;
+    if (value.model && (typeof value.model.size !== 'string' || (draft ? typeof value.model.height !== 'string' || typeof value.model.weight !== 'string' : !number(value.model.height) || !number(value.model.weight) || !p.sizes.includes(value.model.size)))) return false;
+    return draft || !((value.start && !date(value.start)) || (value.end && !date(value.end)) || (value.start && value.end && value.start > value.end));
+  }
+  function read(raw) {
+    if (raw === null) return seed();
+    const data = JSON.parse(raw);
+    if (data.version !== 1 || !Number.isInteger(data.revision) || !data.items || !catalog.every(p => {
+      const item = data.items[p.itemId];
+      return item && ['미입력','검수 대기','검수 완료','수정 요청'].includes(item.status) && typeof item.note === 'string' && shape(item.draft,p,true) && (item.published === null || shape(item.published,p,false));
+    })) throw new Error('Invalid size data');
+    return data;
+  }
+  function today() { const d = new Date(); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'); }
+  function visible(item) { const p = item?.published, day = today(); return p && (!p.start || p.start <= day) && (!p.end || p.end >= day) ? p : null; }
+  return {key,read,seed,errors,normalize,number,visible};
+}
+const catalog = [
+  {
+    "itemId": "1001",
+    "id": "denim",
+    "name": "와이드 데님 팬츠",
+    "sizes": [
+      "S",
+      "M",
+      "L"
+    ],
+    "cols": [
+      "허리",
+      "허벅지",
+      "밑위",
+      "총장"
+    ],
+    "measure": {
+      "cols": [
+        "허리",
+        "허벅지",
+        "밑위",
+        "총장"
+      ],
+      "rows": {
+        "S": [
+          72,
+          31,
+          28,
+          100
+        ],
+        "M": [
+          76,
+          32.5,
+          29,
+          101
+        ],
+        "L": [
+          80,
+          34,
+          30,
+          102
+        ]
+      }
+    },
+    "model": {
+      "height": 168,
+      "weight": 54,
+      "size": "M"
+    }
+  },
+  {
+    "itemId": "1002",
+    "id": "tee",
+    "name": "베이직 반팔 티셔츠",
+    "sizes": [
+      "S",
+      "M",
+      "L"
+    ],
+    "cols": [
+      "어깨",
+      "가슴",
+      "총장"
+    ],
+    "measure": {
+      "cols": [
+        "어깨",
+        "가슴",
+        "총장"
+      ],
+      "rows": {
+        "S": [
+          44,
+          50,
+          66
+        ],
+        "M": [
+          46,
+          53,
+          68
+        ],
+        "L": [
+          48,
+          56,
+          70
+        ]
+      }
+    },
+    "model": null
+  },
+  {
+    "itemId": "1003",
+    "id": "shirt",
+    "name": "오버핏 린넨 셔츠",
+    "sizes": [
+      "M",
+      "L"
+    ],
+    "cols": [
+      "어깨",
+      "가슴",
+      "총장"
+    ],
+    "measure": null,
+    "model": {
+      "height": 172,
+      "weight": 56,
+      "size": "M"
+    }
+  },
+  {
+    "itemId": "1004",
+    "id": "cardigan",
+    "name": "울 블렌드 니트 가디건",
+    "sizes": [
+      "FREE"
+    ],
+    "cols": [
+      "어깨",
+      "가슴",
+      "총장"
+    ],
+    "measure": {
+      "cols": [
+        "어깨",
+        "가슴",
+        "총장"
+      ],
+      "rows": {
+        "FREE": [
+          50,
+          58,
+          64
+        ]
+      }
+    },
+    "model": {
+      "height": 166,
+      "weight": 50,
+      "size": "FREE"
+    }
+  },
+  {
+    "itemId": "1005",
+    "id": "skirt",
+    "name": "코튼 롱 스커트",
+    "sizes": [
+      "S",
+      "M"
+    ],
+    "cols": [
+      "허리",
+      "총장"
+    ],
+    "measure": null,
+    "model": null
+  },
+  {
+    "itemId": "1006",
+    "id": "bag",
+    "name": "캔버스 숄더백",
+    "sizes": [
+      "ONE SIZE"
+    ],
+    "cols": [
+      "가로",
+      "세로"
+    ],
+    "measure": null,
+    "model": null
+  }
+];
+const store = createSizeStore(catalog);
+let role = '작성자', selected = '1001', snapshot, loadedRaw, failed = false;
+const $ = id => document.getElementById(id);
+const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function feedback(text) { $('feedback').textContent = text; }
+function load() {
+  try { loadedRaw = localStorage.getItem(store.key); snapshot = store.read(loadedRaw); failed = false; }
+  catch { failed = true; feedback('저장된 데이터를 읽을 수 없습니다. 브라우저 저장 설정을 확인하거나 데이터 초기화를 해주세요.'); }
+}
+function persist(next) {
+  try {
+    if (localStorage.getItem(store.key) !== loadedRaw) { load(); render(); feedback('다른 화면에서 데이터가 변경되었습니다. 최신 정보를 확인해주세요.'); return false; }
+    next.revision += 1;
+    const raw = JSON.stringify(next);
+    localStorage.setItem(store.key, raw); loadedRaw = raw; snapshot = next; return true;
+  } catch { feedback('저장하지 못했습니다. 브라우저 저장 설정을 확인해주세요.'); return false; }
+}
+function render() {
+  $('writer').setAttribute('aria-pressed', role === '작성자');
+  $('reviewer').setAttribute('aria-pressed', role === '검토자');
+  if (failed) { $('products').textContent = ''; $('editor').textContent = '데이터를 불러오지 못했습니다.'; return; }
+  $('products').innerHTML = catalog.map(p => `<button type="button" class="product" data-item="${p.itemId}" aria-current="${selected === p.itemId}">${escapeHTML(p.name)}<small>상품 번호 ${p.itemId} · ${snapshot.items[p.itemId].status}</small></button>`).join('');
+  const p = catalog.find(p => p.itemId === selected), item = snapshot.items[selected], draft = item.draft;
+  const locked = role !== '작성자' || item.status === '검수 대기';
+  $('editor').innerHTML = `<div class="heading"><h2>${escapeHTML(p.name)}</h2><span class="status">${item.status}</span></div>
+    <p class="summary">상품 번호 ${p.itemId}${item.published ? ' · 승인된 정보가 있습니다.' : ' · 승인된 정보가 없습니다.'}</p>
+    ${item.note ? `<div class="note">수정 요청 사유: ${escapeHTML(item.note)}</div>` : ''}
+    <p class="required">모든 항목을 입력해주세요.</p>
+    <form id="form" novalidate><label>상품 번호<select id="item-id">${catalog.map(product => `<option value="${product.itemId}" ${product.itemId === selected ? 'selected' : ''}>${product.itemId} · ${escapeHTML(product.name)}</option>`).join('')}</select></label>
+    <fieldset class="section" ${locked ? 'disabled' : ''}><legend>실측 사이즈 (cm)</legend><div class="scroll"><table><thead><tr><th scope="col">사이즈</th>${p.cols.map(c => `<th scope="col">${escapeHTML(c)}</th>`).join('')}</tr></thead><tbody>${p.sizes.map((size, row) => `<tr><th scope="row">${escapeHTML(size)}</th>${p.cols.map((col, index) => `<td><input name="measure-${row}-${index}" data-number type="number" step="any" min="1" max="200" required aria-label="${escapeHTML(size)} ${escapeHTML(col)} (cm)" aria-describedby="number-error" value="${escapeHTML(draft.measure.rows[size][index])}"></td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="error" id="number-error" aria-live="polite"></p></fieldset>
+    <fieldset class="section" ${locked ? 'disabled' : ''}><legend>모델 착용 정보</legend><div class="fields"><label>모델 키 (cm)<input name="height" data-number type="number" step="any" min="1" max="200" required aria-describedby="number-error" value="${escapeHTML(draft.model.height)}"></label><label>몸무게 (kg)<input name="weight" data-number type="number" step="any" min="1" max="200" required aria-describedby="number-error" value="${escapeHTML(draft.model.weight)}"></label><label>착용 사이즈<select name="size" required><option value="">선택해주세요</option>${p.sizes.map(s => `<option ${draft.model.size === s ? 'selected' : ''}>${escapeHTML(s)}</option>`).join('')}</select></label></div></fieldset>
+    <fieldset class="section" ${locked ? 'disabled' : ''}><legend>노출 기간</legend><div class="fields dates"><label>노출 시작<input name="start" type="date" required aria-describedby="date-error" value="${escapeHTML(draft.start)}"></label><label>종료일<input name="end" type="date" required aria-describedby="date-error" value="${escapeHTML(draft.end)}"></label></div><p id="date-error" class="error" aria-live="polite"></p></fieldset>
+    <div class="actions">${role === '작성자' ? `<button id="save" type="button" ${locked ? 'disabled' : ''}>저장</button><button class="primary" id="request" type="submit" disabled>검수 요청</button>` : ''}</div></form>
+    ${role === '검토자' ? `<div class="review"><label>수정 요청 사유<textarea id="reason" rows="2" ${item.status !== '검수 대기' ? 'disabled' : ''}></textarea></label><div class="actions"><button id="reject" type="button" ${item.status !== '검수 대기' ? 'disabled' : ''}>수정 요청</button><button id="approve" class="primary" type="button" ${item.status !== '검수 대기' ? 'disabled' : ''}>승인</button></div></div>` : ''}`;
+  $('form').addEventListener('input', validateForm);
+  $('item-id').onchange = event => { const id = event.target.value; if (hasChanges() && !confirm('저장하지 않은 변경사항을 버릴까요?')) { event.target.value = selected; return; } selected = id; feedback(''); render(); };
+  $('form').addEventListener('change', validateForm);
+  $('form').addEventListener('submit', event => { event.preventDefault(); transition('request'); });
+  if ($('save')) $('save').onclick = () => transition('save');
+  if ($('approve')) $('approve').onclick = () => transition('approve');
+  if ($('reject')) $('reject').onclick = () => transition('reject');
+  validateForm();
+}
+function formValue() {
+  const form = $('form').elements, p = catalog.find(p => p.itemId === selected);
+  return { measure: { cols: p.cols, rows: Object.fromEntries(p.sizes.map((size, row) => [size, p.cols.map((_, col) => form.namedItem(`measure-${row}-${col}`).value)])) }, model: { height: form.namedItem('height').value, weight: form.namedItem('weight').value, size: form.namedItem('size').value }, start: form.namedItem('start').value, end: form.namedItem('end').value };
+}
+function validateForm() {
+  if (!$('form')) return;
+  const value = formValue(), errors = store.errors(value, catalog.find(p => p.itemId === selected));
+  $('number-error').textContent = errors.number ? '숫자(cm)로 입력해주세요' : '';
+  $('date-error').textContent = errors.date ? '노출 기간을 확인해 주세요' : '';
+  $('form').querySelectorAll('[data-number]').forEach(input => input.setAttribute('aria-invalid', input.value !== '' && !store.number(input.value)));
+  for (const name of ['start', 'end']) $('form').elements.namedItem(name).setAttribute('aria-invalid', errors.date);
+  if ($('request')) $('request').disabled = role !== '작성자' || snapshot.items[selected].status === '검수 대기' || errors.missing || errors.number || errors.date;
+}
+function transition(action) {
+  const next = structuredClone(snapshot), item = next.items[selected], p = catalog.find(p => p.itemId === selected);
+  if (role === '작성자' && ['save','request'].includes(action) && item.status !== '검수 대기') {
+    const value = formValue(), errors = store.errors(value, p);
+    if (action === 'request' && Object.values(errors).some(Boolean)) return;
+    item.draft = value;
+    item.status = action === 'request' ? '검수 대기' : (item.status === '수정 요청' ? '수정 요청' : '미입력');
+  } else if (role === '검토자' && item.status === '검수 대기') {
+    if (action === 'approve') {
+      if (Object.values(store.errors(item.draft, p)).some(Boolean)) { feedback('입력 정보를 확인해주세요.'); return; }
+      item.published = store.normalize(item.draft); item.status = '검수 완료'; item.note = '';
+    } else if (action === 'reject') {
+      const reason = $('reason').value.trim();
+      if (!reason) { feedback('수정 요청 사유를 입력해주세요.'); $('reason').focus(); return; }
+      item.status = '수정 요청'; item.note = reason;
+    } else return;
+  } else return;
+  if (persist(next)) { render(); feedback(action === 'approve' ? '승인되었습니다. 노출 기간에 맞춰 고객 페이지에 반영됩니다.' : action === 'request' ? '검수 대기' : action === 'reject' ? '수정 요청' : '저장되었습니다.'); }
+}
+$('products').onclick = event => { const button = event.target.closest('[data-item]'); if (!button) return; if (hasChanges() && !confirm('저장하지 않은 변경사항을 버릴까요?')) return; selected = button.dataset.item; feedback(''); render(); };
+function hasChanges() { return !failed && role === '작성자' && $('form') && JSON.stringify(formValue()) !== JSON.stringify(snapshot.items[selected].draft); }
+function changeRole(next) { if (next === role) return; if (hasChanges() && !confirm('저장하지 않은 변경사항을 버릴까요?')) return; role = next; feedback(''); render(); }
+$('writer').onclick = () => changeRole('작성자'); $('reviewer').onclick = () => changeRole('검토자');
+$('reset').onclick = () => { if (!confirm('데이터를 초기화할까요? 작성 중인 정보와 승인 이력이 초기값으로 돌아갑니다.')) return; try { localStorage.removeItem(store.key); load(); render(); if (!failed) feedback('데이터가 초기화되었습니다.'); } catch { feedback('초기화하지 못했습니다. 브라우저 저장 설정을 확인해주세요.'); } };
+window.addEventListener('storage', event => { if (event.key === store.key || event.key === null) { load(); render(); if (!failed) feedback('다른 화면의 변경사항을 불러왔습니다. 저장하지 않은 입력은 초기화되었습니다.'); } });
+window.addEventListener('beforeunload', event => { if (hasChanges()) { event.preventDefault(); event.returnValue = ''; } });
+load(); render();
+</script>
+</body>
+</html>
