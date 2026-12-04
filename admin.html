@@ -6,6 +6,12 @@
 <title>데일리핏 · 운영자 페이지</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#172337;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}button,input,select,textarea{font:inherit}button,a{touch-action:manipulation}button{cursor:pointer;border:1px solid #c6cfdb;border-radius:8px;background:white;color:#172337;padding:10px 16px;font-weight:600}button:disabled{cursor:not-allowed;opacity:.45}button.primary,button[aria-pressed=true]{background:#294d76;color:white;border-color:#294d76}a{color:#294d76}header{background:white;border-bottom:1px solid #dce2ea;padding:18px max(24px,calc((100% - 1140px)/2));display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}header strong{font-size:20px}.roles{display:flex;gap:8px;align-items:center}main{max-width:1188px;margin:auto;padding:32px 24px}h1{font-size:28px;margin:0 0 8px}h2{font-size:19px;margin:0}p{margin:8px 0 20px}.muted{color:#536176}.layout{display:grid;grid-template-columns:270px minmax(0,1fr);gap:24px;align-items:start}.panel{background:white;border:1px solid #dce2ea;border-radius:14px;padding:24px}.products{padding:12px}.product{display:block;width:100%;text-align:left;border-color:transparent;margin:4px 0;padding:14px}.product[aria-current=true]{background:#eef3fa;border-color:#8ca5c5}.product small{display:block;color:#536176;margin-top:4px;font-weight:400}.status{display:inline-block;border-radius:20px;background:#edf1f6;color:#294d76;padding:4px 12px;font-size:14px;font-weight:700}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px}.section{border:0;border-top:1px solid #e4e9ef;padding:20px 0 0;margin:24px 0 0;min-width:0}.section legend{font-size:17px;font-weight:700;padding:0 8px 0 0}label{display:block;font-size:14px;font-weight:600}input,select,textarea{width:100%;padding:10px 12px;margin-top:6px;border:1px solid #b8c4d3;border-radius:6px;background:white;color:#172337;min-height:44px}input:disabled,select:disabled{background:#f5f7fa;color:#536176}input[aria-invalid=true]{border-color:#b42318}input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:3px solid #94b6df;outline-offset:2px}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.dates{grid-template-columns:repeat(2,minmax(0,1fr))}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:8px;border-bottom:1px solid #e4e9ef;font-size:14px}td input{min-width:92px}th[scope=row]{min-width:64px}.error{color:#b42318;font-size:14px;min-height:21px;margin:8px 0 0}.feedback{background:#eef3fa;border-radius:8px;padding:12px 16px;margin-bottom:20px}.feedback:empty{display:none}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:24px}.foot{margin-top:24px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}.note{white-space:pre-wrap;background:#fff7e8;border-left:3px solid #ba751a;padding:12px;margin-top:16px}.summary{font-size:14px;color:#536176;margin-top:16px}.required{font-size:14px;color:#536176;margin:16px 0}.review{margin-top:20px}textarea{resize:vertical} @media(max-width:760px){main{padding:24px 16px}.layout{grid-template-columns:1fr}.products{display:flex;overflow-x:auto}.product{min-width:220px}.panel{padding:18px}.fields{grid-template-columns:1fr}.dates{grid-template-columns:1fr}header{padding:16px}}
+.product-meta{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;margin-top:8px}
+.product-meta small{margin:0}
+.status{display:inline-flex;align-items:center;flex-shrink:0;white-space:nowrap;line-height:1.4;border:1px solid #cfd6df;background:#eef2f6;color:#475467;padding:4px 10px}
+.status[data-state="검수 대기"]{background:#fff4df;color:#92400e;border-color:#f5d18b}
+.status[data-state="검수 완료"]{background:#ecfdf3;color:#067647;border-color:#abefc6}
+.status[data-state="수정 요청"]{background:#fef3f2;color:#b42318;border-color:#fecdca}
 </style>
 </head>
 <body>
@@ -233,6 +239,7 @@ let role = '작성자', selected = '1001', snapshot, loadedRaw, failed = false;
 const $ = id => document.getElementById(id);
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function feedback(text) { $('feedback').textContent = text; }
+function statusBadge(status) { return `<span class="status" data-state="${escapeHTML(status)}">${escapeHTML(status)}</span>`; }
 function load() {
   try { loadedRaw = localStorage.getItem(store.key); snapshot = store.read(loadedRaw); failed = false; }
   catch { failed = true; feedback('저장된 데이터를 읽을 수 없습니다. 브라우저 저장 설정을 확인하거나 데이터 초기화를 해주세요.'); }
@@ -249,10 +256,10 @@ function render() {
   $('writer').setAttribute('aria-pressed', role === '작성자');
   $('reviewer').setAttribute('aria-pressed', role === '검토자');
   if (failed) { $('products').textContent = ''; $('editor').textContent = '데이터를 불러오지 못했습니다.'; return; }
-  $('products').innerHTML = catalog.map(p => `<button type="button" class="product" data-item="${p.itemId}" aria-current="${selected === p.itemId}">${escapeHTML(p.name)}<small>상품 번호 ${p.itemId} · ${snapshot.items[p.itemId].status}</small></button>`).join('');
+  $('products').innerHTML = catalog.map(p => `<button type="button" class="product" data-item="${p.itemId}" aria-current="${selected === p.itemId}">${escapeHTML(p.name)}<span class="product-meta"><small>상품 번호 ${p.itemId}</small>${statusBadge(snapshot.items[p.itemId].status)}</span></button>`).join('');
   const p = catalog.find(p => p.itemId === selected), item = snapshot.items[selected], draft = item.draft;
   const locked = role !== '작성자' || item.status === '검수 대기';
-  $('editor').innerHTML = `<div class="heading"><h2>${escapeHTML(p.name)}</h2><span class="status">${item.status}</span></div>
+  $('editor').innerHTML = `<div class="heading"><h2>${escapeHTML(p.name)}</h2>${statusBadge(item.status)}</div>
     <p class="summary">상품 번호 ${p.itemId}${item.published ? ' · 승인된 정보가 있습니다.' : ' · 승인된 정보가 없습니다.'}</p>
     ${item.note ? `<div class="note">수정 요청 사유: ${escapeHTML(item.note)}</div>` : ''}
     <p class="required">모든 항목을 입력해주세요.</p>
