@@ -11,7 +11,6 @@
 .status{display:inline-flex;align-items:center;flex-shrink:0;white-space:nowrap;line-height:1.4;border:1px solid #cfd6df;background:#eef2f6;color:#475467;padding:4px 10px}
 .status[data-state="검수 대기"]{background:#fff4df;color:#92400e;border-color:#f5d18b}
 .status[data-state="검수 완료"]{background:#ecfdf3;color:#067647;border-color:#abefc6}
-.status[data-state="수정 요청"]{background:#fef3f2;color:#b42318;border-color:#fecdca}
 </style>
 </head>
 <body>
@@ -34,6 +33,7 @@ function createSizeStore(catalog) {
   function pricingValid(pricing) {
     return pricing && sellingPrice(pricing.regular, pricing.discount) !== '' && pricing.sale !== '' && Number(pricing.sale) === sellingPrice(pricing.regular, pricing.discount);
   }
+  const reviewValid = value => Boolean(value && typeof value.name === 'string' && value.name.trim().length > 0 && value.name.length <= 80 && date(value.date));
   function errors(value, p) {
     const values = p.sizes.flatMap(size => value.measure.rows[size]).concat(value.model.height, value.model.weight);
     return {missing: values.some(v => v === '' || v === null || v === undefined) || !p.sizes.includes(value.model.size) || !value.start || !value.end || Object.values(value.pricing).some(v => v === ''),
@@ -47,7 +47,7 @@ function createSizeStore(catalog) {
   }
   function seed() {
     return {version:1, revision:0, items:Object.fromEntries(catalog.map(p => [p.itemId, {
-      status: p.measure || p.model ? '검수 완료' : '미입력', note:'',
+      status: p.measure || p.model ? '검수 완료' : '미입력', note:'', request:null, review:null,
       draft:{measure:{cols:p.cols, rows:Object.fromEntries(p.sizes.map(s => [s, p.cols.map((_,i) => String(p.measure?.rows[s]?.[i] ?? ''))]))},
         model:{height:String(p.model?.height ?? ''),weight:String(p.model?.weight ?? ''),size:p.model?.size ?? ''},start:'',end:'',pricing:defaultPricing(p,true)},
       published:p.measure || p.model ? {measure:p.measure,model:p.model,start:'',end:'',pricing:defaultPricing(p,false)} : null
@@ -70,19 +70,24 @@ function createSizeStore(catalog) {
     // without changing their draft, approval status, published sizes or dates.
     if (data?.version === 1 && data.items) catalog.forEach(p => {
       const item = data.items[p.itemId];
+      if (item) {
+        if (!Object.hasOwn(item,'request')) item.request = null;
+        if (!Object.hasOwn(item,'review')) item.review = null;
+        if (item.status === '수정 요청') item.status = item.published ? '검수 완료' : '미입력';
+      }
       for (const field of ['draft','published']) {
         if (item?.[field] && !Object.hasOwn(item[field], 'pricing')) item[field].pricing = defaultPricing(p,field === 'draft');
       }
     });
     if (data.version !== 1 || !Number.isInteger(data.revision) || !data.items || !catalog.every(p => {
       const item = data.items[p.itemId];
-      return item && ['미입력','검수 대기','검수 완료','수정 요청'].includes(item.status) && typeof item.note === 'string' && shape(item.draft,p,true) && (item.published === null || shape(item.published,p,false));
+      return item && ['미입력','검수 대기','검수 완료'].includes(item.status) && typeof item.note === 'string' && (item.request === null || (typeof item.request.content === 'string' && item.request.content.trim().length > 0 && item.request.content.length <= 2000 && typeof item.request.requestedAt === 'string' && !isNaN(Date.parse(item.request.requestedAt)))) && (item.review === null || reviewValid(item.review)) && shape(item.draft,p,true) && (item.published === null || shape(item.published,p,false));
     })) throw new Error('Invalid size data');
     return data;
   }
   function today() { const d = new Date(); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'); }
   function visible(item) { const p = item?.published, day = today(); return p && (!p.start || p.start <= day) && (!p.end || p.end >= day) ? p : null; }
-  return {key,read,seed,errors,normalize,number,visible,sellingPrice,pricingValid};
+  return {key,read,seed,errors,normalize,number,visible,sellingPrice,pricingValid,reviewValid};
 }
 const catalog = [
   {
@@ -295,7 +300,7 @@ function render() {
   const locked = role !== '작성자' || item.status === '검수 대기';
   $('editor').innerHTML = `<div class="heading"><h2>${escapeHTML(p.name)}</h2>${statusBadge(item.status)}</div>
     <p class="summary">상품 번호 ${p.itemId}${item.published ? ' · 승인된 정보가 있습니다.' : ' · 승인된 정보가 없습니다.'}</p>
-    ${item.note ? `<div class="note">수정 요청 사유: ${escapeHTML(item.note)}</div>` : ''}
+    ${item.review ? `<p class="summary">최근 승인 · 검토자 ${escapeHTML(item.review.name)} · 검토 일자 ${escapeHTML(item.review.date)}</p>` : ''}
     <p class="required">모든 항목을 입력해주세요.</p>
     <form id="form" novalidate><label>상품 번호<select id="item-id">${catalog.map(product => `<option value="${product.itemId}" ${product.itemId === selected ? 'selected' : ''}>${product.itemId} · ${escapeHTML(product.name)}</option>`).join('')}</select></label>
     <fieldset class="section" ${locked ? 'disabled' : ''}><legend>가격 정보</legend><div class="fields"><label>정가 (원)<input name="regular" type="number" min="1" step="1" max="9007199254740991" required aria-describedby="pricing-note pricing-error" value="${escapeHTML(draft.pricing.regular)}"></label><label>할인율 (%)<input name="discount" type="number" min="0" max="100" step="any" required aria-describedby="pricing-note pricing-error" value="${escapeHTML(draft.pricing.discount)}"></label><label>판매가 (원)<input name="sale" type="number" readonly aria-readonly="true" aria-describedby="pricing-note pricing-error" value="${escapeHTML(draft.pricing.sale)}"></label></div><p class="summary" id="pricing-note">판매가는 정가와 할인율로 자동 계산됩니다. 기존 고객 페이지와 동일하게 100원 단위로 반올림합니다.</p><p class="error" id="pricing-error" aria-live="polite"></p></fieldset>
@@ -303,16 +308,20 @@ function render() {
     <p class="error" id="number-error" aria-live="polite"></p></fieldset>
     <fieldset class="section" ${locked ? 'disabled' : ''}><legend>모델 착용 정보</legend><div class="fields"><label>모델 키 (cm)<input name="height" data-number type="number" step="any" min="1" max="200" required aria-describedby="number-error" value="${escapeHTML(draft.model.height)}"></label><label>몸무게 (kg)<input name="weight" data-number type="number" step="any" min="1" max="200" required aria-describedby="number-error" value="${escapeHTML(draft.model.weight)}"></label><label>착용 사이즈<select name="size" required><option value="">선택해주세요</option>${p.sizes.map(s => `<option ${draft.model.size === s ? 'selected' : ''}>${escapeHTML(s)}</option>`).join('')}</select></label></div></fieldset>
     <fieldset class="section" ${locked ? 'disabled' : ''}><legend>노출 기간</legend><div class="fields dates"><label>노출 시작<input name="start" type="date" required aria-describedby="date-error" value="${escapeHTML(draft.start)}"></label><label>종료일<input name="end" type="date" required aria-describedby="date-error" value="${escapeHTML(draft.end)}"></label></div><p id="date-error" class="error" aria-live="polite"></p></fieldset>
-    <div class="actions">${role === '작성자' ? `<button id="save" type="button" ${locked ? 'disabled' : ''}>저장</button><button class="primary" id="request" type="submit" disabled>검수 요청</button>` : ''}</div></form>
-    ${role === '검토자' ? `<div class="review"><label>수정 요청 사유<textarea id="reason" rows="2" ${item.status !== '검수 대기' ? 'disabled' : ''}></textarea></label><div class="actions"><button id="reject" type="button" ${item.status !== '검수 대기' ? 'disabled' : ''}>수정 요청</button><button id="approve" class="primary" type="button" ${item.status !== '검수 대기' ? 'disabled' : ''}>승인</button></div></div>` : ''}`;
+    <fieldset class="section" ${locked ? 'disabled' : ''}><legend>검수 요청 내용</legend><label for="request-note">변경한 내용</label><textarea id="request-note" rows="3" maxlength="2000" required aria-describedby="request-help">${escapeHTML(item.request?.content ?? '')}</textarea><p class="summary" id="request-help">변경한 내용과 검토가 필요한 사항을 작성해주세요.</p></fieldset>
+    <div class="actions">${role === '작성자' ? `<button class="primary" id="request" type="submit" disabled>검토 요청</button>` : ''}</div></form>
+    ${role === '검토자' ? `<form id="review-form" class="review" novalidate><h2>검토 요청 확인</h2><p class="summary">${item.status === '검수 대기' ? (item.request ? '요청 내용을 확인한 뒤 검토자 이름과 검토 일자를 입력해주세요.' : '이전 버전에서 접수된 검토 요청입니다. 상품 정보를 확인해주세요.') : '검수 대기 상태의 상품을 승인할 수 있습니다.'}</p><fieldset class="section" ${item.status !== '검수 대기' ? 'disabled' : ''}><legend>검토 정보</legend><div class="fields dates"><label>검토자 이름<input id="reviewer-name" name="reviewer-name" type="text" maxlength="80" required autocomplete="off" aria-describedby="review-error" value="${item.status === '검수 완료' ? escapeHTML(item.review?.name ?? '') : ''}"></label><label>검토 일자<input id="review-date" name="review-date" type="date" required aria-describedby="review-error" value="${item.status === '검수 완료' ? escapeHTML(item.review?.date ?? '') : ''}"></label></div></fieldset><p id="review-error" class="error" aria-live="polite"></p><div class="actions"><button id="approve" class="primary" type="submit" disabled>승인</button></div></form>` : ''}`;
   $('form').addEventListener('input', validateForm);
   $('item-id').onchange = event => { const id = event.target.value; if (hasChanges() && !confirm('저장하지 않은 변경사항을 버릴까요?')) { event.target.value = selected; return; } selected = id; feedback(''); render(); };
   $('form').addEventListener('change', validateForm);
   $('form').addEventListener('submit', event => { event.preventDefault(); transition('request'); });
-  if ($('save')) $('save').onclick = () => transition('save');
-  if ($('approve')) $('approve').onclick = () => transition('approve');
-  if ($('reject')) $('reject').onclick = () => transition('reject');
+  if ($('review-form')) {
+    $('review-form').addEventListener('input', validateReview);
+    $('review-form').addEventListener('change', validateReview);
+    $('review-form').addEventListener('submit', event => { event.preventDefault(); transition('approve'); });
+  }
   validateForm();
+  validateReview();
 }
 function formValue() {
   const form = $('form').elements, p = catalog.find(p => p.itemId === selected);
@@ -329,29 +338,40 @@ function validateForm() {
   $('date-error').textContent = errors.date ? '노출 기간을 확인해 주세요' : '';
   $('form').querySelectorAll('[data-number]').forEach(input => input.setAttribute('aria-invalid', input.value !== '' && !store.number(input.value)));
   for (const name of ['start', 'end']) $('form').elements.namedItem(name).setAttribute('aria-invalid', errors.date);
-  if ($('request')) $('request').disabled = role !== '작성자' || snapshot.items[selected].status === '검수 대기' || errors.missing || errors.number || errors.date || errors.pricing;
+  if ($('request')) $('request').disabled = role !== '작성자' || snapshot.items[selected].status === '검수 대기' || Object.values(errors).some(Boolean) || !$('request-note').value.trim() || $('request-note').value.trim().length > 2000;
+}
+function reviewValue() { return {name:$('reviewer-name').value.trim(),date:$('review-date').value}; }
+function validateReview() {
+  if (role !== '검토자' || !$('approve')) return;
+  const value = reviewValue();
+  const valid = store.reviewValid(value);
+  $('approve').disabled = snapshot.items[selected].status !== '검수 대기' || !valid;
+  $('review-error').textContent = snapshot.items[selected].status === '검수 대기' && !valid ? '검토자 이름과 검토 일자를 입력해주세요.' : '';
 }
 function transition(action) {
   const next = structuredClone(snapshot), item = next.items[selected], p = catalog.find(p => p.itemId === selected);
-  if (role === '작성자' && ['save','request'].includes(action) && item.status !== '검수 대기') {
+  if (role === '작성자' && action === 'request' && item.status !== '검수 대기') {
     const value = formValue(), errors = store.errors(value, p);
-    if (action === 'request' && Object.values(errors).some(Boolean)) return;
+    const content = $('request-note').value.trim();
+    if (Object.values(errors).some(Boolean) || !content || content.length > 2000) return;
     item.draft = value;
-    item.status = action === 'request' ? '검수 대기' : (item.status === '수정 요청' ? '수정 요청' : '미입력');
-  } else if (role === '검토자' && item.status === '검수 대기') {
-    if (action === 'approve') {
-      if (Object.values(store.errors(item.draft, p)).some(Boolean)) { feedback('입력 정보를 확인해주세요.'); return; }
-      item.published = store.normalize(item.draft); item.status = '검수 완료'; item.note = '';
-    } else if (action === 'reject') {
-      const reason = $('reason').value.trim();
-      if (!reason) { feedback('수정 요청 사유를 입력해주세요.'); $('reason').focus(); return; }
-      item.status = '수정 요청'; item.note = reason;
-    } else return;
+    item.request = {content,requestedAt:new Date().toISOString()};
+    item.status = '검수 대기';
+  } else if (role === '검토자' && action === 'approve' && item.status === '검수 대기') {
+    const review = reviewValue();
+    if (!store.reviewValid(review)) { validateReview(); return; }
+    if (Object.values(store.errors(item.draft, p)).some(Boolean)) { feedback('입력 정보를 확인해주세요.'); return; }
+    item.published = store.normalize(item.draft); item.status = '검수 완료'; item.review = review;
   } else return;
-  if (persist(next)) { render(); feedback(action === 'approve' ? '승인되었습니다. 노출 기간에 맞춰 고객 페이지에 반영됩니다.' : action === 'request' ? '검수 대기' : action === 'reject' ? '수정 요청' : '저장되었습니다.'); }
+  if (persist(next)) { render(); feedback(action === 'approve' ? '승인되었습니다. 노출 기간에 맞춰 고객 페이지에 반영됩니다.' : '검토 요청이 등록되었습니다. 검수 대기'); }
 }
 $('products').onclick = event => { const button = event.target.closest('[data-item]'); if (!button) return; if (hasChanges() && !confirm('저장하지 않은 변경사항을 버릴까요?')) return; selected = button.dataset.item; feedback(''); render(); };
-function hasChanges() { return !failed && role === '작성자' && $('form') && JSON.stringify(formValue()) !== JSON.stringify(snapshot.items[selected].draft); }
+function hasChanges() {
+  if (failed) return false;
+  const item = snapshot.items[selected];
+  if (role === '작성자' && item.status !== '검수 대기') return JSON.stringify(formValue()) !== JSON.stringify(item.draft) || $('request-note').value !== (item.request?.content ?? '');
+  return role === '검토자' && item.status === '검수 대기' && Boolean($('reviewer-name').value || $('review-date').value);
+}
 function changeRole(next) { if (next === role) return; if (hasChanges() && !confirm('저장하지 않은 변경사항을 버릴까요?')) return; role = next; feedback(''); render(); }
 $('writer').onclick = () => changeRole('작성자'); $('reviewer').onclick = () => changeRole('검토자');
 $('reset').onclick = () => { if (!confirm('데이터를 초기화할까요? 작성 중인 정보와 승인 이력이 초기값으로 돌아갑니다.')) return; try { localStorage.removeItem(store.key); load(); render(); if (!failed) feedback('데이터가 초기화되었습니다.'); } catch { feedback('초기화하지 못했습니다. 브라우저 저장 설정을 확인해주세요.'); } };

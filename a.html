@@ -218,6 +218,7 @@ function createSizeStore(catalog) {
   function pricingValid(pricing) {
     return pricing && sellingPrice(pricing.regular, pricing.discount) !== '' && pricing.sale !== '' && Number(pricing.sale) === sellingPrice(pricing.regular, pricing.discount);
   }
+  const reviewValid = value => Boolean(value && typeof value.name === 'string' && value.name.trim().length > 0 && value.name.length <= 80 && date(value.date));
   function errors(value, p) {
     const values = p.sizes.flatMap(size => value.measure.rows[size]).concat(value.model.height, value.model.weight);
     return {missing: values.some(v => v === '' || v === null || v === undefined) || !p.sizes.includes(value.model.size) || !value.start || !value.end || Object.values(value.pricing).some(v => v === ''),
@@ -231,7 +232,7 @@ function createSizeStore(catalog) {
   }
   function seed() {
     return {version:1, revision:0, items:Object.fromEntries(catalog.map(p => [p.itemId, {
-      status: p.measure || p.model ? '검수 완료' : '미입력', note:'',
+      status: p.measure || p.model ? '검수 완료' : '미입력', note:'', request:null, review:null,
       draft:{measure:{cols:p.cols, rows:Object.fromEntries(p.sizes.map(s => [s, p.cols.map((_,i) => String(p.measure?.rows[s]?.[i] ?? ''))]))},
         model:{height:String(p.model?.height ?? ''),weight:String(p.model?.weight ?? ''),size:p.model?.size ?? ''},start:'',end:'',pricing:defaultPricing(p,true)},
       published:p.measure || p.model ? {measure:p.measure,model:p.model,start:'',end:'',pricing:defaultPricing(p,false)} : null
@@ -254,19 +255,24 @@ function createSizeStore(catalog) {
     // without changing their draft, approval status, published sizes or dates.
     if (data?.version === 1 && data.items) catalog.forEach(p => {
       const item = data.items[p.itemId];
+      if (item) {
+        if (!Object.hasOwn(item,'request')) item.request = null;
+        if (!Object.hasOwn(item,'review')) item.review = null;
+        if (item.status === '수정 요청') item.status = item.published ? '검수 완료' : '미입력';
+      }
       for (const field of ['draft','published']) {
         if (item?.[field] && !Object.hasOwn(item[field], 'pricing')) item[field].pricing = defaultPricing(p,field === 'draft');
       }
     });
     if (data.version !== 1 || !Number.isInteger(data.revision) || !data.items || !catalog.every(p => {
       const item = data.items[p.itemId];
-      return item && ['미입력','검수 대기','검수 완료','수정 요청'].includes(item.status) && typeof item.note === 'string' && shape(item.draft,p,true) && (item.published === null || shape(item.published,p,false));
+      return item && ['미입력','검수 대기','검수 완료'].includes(item.status) && typeof item.note === 'string' && (item.request === null || (typeof item.request.content === 'string' && item.request.content.trim().length > 0 && item.request.content.length <= 2000 && typeof item.request.requestedAt === 'string' && !isNaN(Date.parse(item.request.requestedAt)))) && (item.review === null || reviewValid(item.review)) && shape(item.draft,p,true) && (item.published === null || shape(item.published,p,false));
     })) throw new Error('Invalid size data');
     return data;
   }
   function today() { const d = new Date(); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'); }
   function visible(item) { const p = item?.published, day = today(); return p && (!p.start || p.start <= day) && (!p.end || p.end >= day) ? p : null; }
-  return {key,read,seed,errors,normalize,number,visible,sellingPrice,pricingValid};
+  return {key,read,seed,errors,normalize,number,visible,sellingPrice,pricingValid,reviewValid};
 }
 const sizeCatalog = PRODUCTS.map((p, index) => ({itemId:String(1001+index),id:p.id,sizes:p.sizes.map(s=>s.size),cols:p.measure?.cols || (p.category === '상의' ? ['어깨','가슴','총장'] : p.shape === 'skirt' ? ['허리','총장'] : ['가로','세로']),measure:p.measure,model:p.model,price:p.price,discount:p.discount}));
 const sizeStore = createSizeStore(sizeCatalog);
