@@ -16,32 +16,46 @@
 </head>
 <body>
 <header><strong>데일리핏 · 운영자 페이지</strong><div class="roles" aria-label="역할 전환"><button id="writer" type="button">작성자</button><button id="reviewer" type="button">검토자</button></div></header>
-<main><h1>상품 사이즈 정보 관리</h1><p class="muted">상품 정보를 작성하고 검수합니다. 승인된 정보가 고객 페이지에 반영됩니다.</p><div id="feedback" class="feedback" role="status" aria-live="polite"></div><div class="layout"><nav id="products" class="panel products" aria-label="상품 목록"></nav><section id="editor" class="panel" aria-label="상품 정보"></section></div><div class="foot"><a href="a.html" target="_blank" rel="noopener">고객 페이지 열기</a><button id="reset" type="button">데이터 초기화</button></div></main>
+<main><h1>상품 정보 관리</h1><p class="muted">상품 정보를 작성하고 검수합니다. 승인된 정보가 고객 페이지에 반영됩니다.</p><div id="feedback" class="feedback" role="status" aria-live="polite"></div><div class="layout"><nav id="products" class="panel products" aria-label="상품 목록"></nav><section id="editor" class="panel" aria-label="상품 정보"></section></div><div class="foot"><a href="a.html" target="_blank" rel="noopener">고객 페이지 열기</a><button id="reset" type="button">데이터 초기화</button></div></main>
 <script>
 function createSizeStore(catalog) {
   const key = 'dailyfit-size-admin-v1';
   const number = value => value !== '' && value !== null && value !== undefined && Number.isFinite(Number(value)) && Number(value) >= 1 && Number(value) <= 200;
   const date = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+  // Preserve the storefront's existing rounding to the nearest 100 won.
+  function sellingPrice(regular, discount) {
+    if (regular === '' || discount === '' || !Number.isSafeInteger(Number(regular)) || Number(regular) < 1 || !Number.isFinite(Number(discount)) || Number(discount) < 0 || Number(discount) > 100) return '';
+    return Number(discount) === 0 ? Number(regular) : Math.min(Number(regular), Math.round(Number(regular) * (1 - Number(discount) / 100) / 100) * 100);
+  }
+  function defaultPricing(p, draft) {
+    const pricing = {regular:p.price, discount:p.discount, sale:sellingPrice(p.price,p.discount)};
+    return draft ? Object.fromEntries(Object.entries(pricing).map(([key,value]) => [key,String(value)])) : pricing;
+  }
+  function pricingValid(pricing) {
+    return pricing && sellingPrice(pricing.regular, pricing.discount) !== '' && pricing.sale !== '' && Number(pricing.sale) === sellingPrice(pricing.regular, pricing.discount);
+  }
   function errors(value, p) {
     const values = p.sizes.flatMap(size => value.measure.rows[size]).concat(value.model.height, value.model.weight);
-    return {missing: values.some(v => v === '' || v === null || v === undefined) || !p.sizes.includes(value.model.size) || !value.start || !value.end,
+    return {missing: values.some(v => v === '' || v === null || v === undefined) || !p.sizes.includes(value.model.size) || !value.start || !value.end || Object.values(value.pricing).some(v => v === ''),
+      pricing: !pricingValid(value.pricing),
       number: values.some(v => v !== '' && v !== null && v !== undefined && !number(v)),
       date: Boolean((value.start && !date(value.start)) || (value.end && !date(value.end)) || (value.start && value.end && value.start > value.end))};
   }
   function normalize(value) {
-    return {...structuredClone(value), measure: value.measure ? {cols: [...value.measure.cols], rows: Object.fromEntries(Object.entries(value.measure.rows).map(([s, row]) => [s, row.map(Number)]))} : null,
+    return {...structuredClone(value), pricing: Object.fromEntries(Object.entries(value.pricing).map(([key,v]) => [key,Number(v)])), measure: value.measure ? {cols: [...value.measure.cols], rows: Object.fromEntries(Object.entries(value.measure.rows).map(([s, row]) => [s, row.map(Number)]))} : null,
       model: value.model ? {height:Number(value.model.height),weight:Number(value.model.weight),size:value.model.size} : null};
   }
   function seed() {
     return {version:1, revision:0, items:Object.fromEntries(catalog.map(p => [p.itemId, {
       status: p.measure || p.model ? '검수 완료' : '미입력', note:'',
       draft:{measure:{cols:p.cols, rows:Object.fromEntries(p.sizes.map(s => [s, p.cols.map((_,i) => String(p.measure?.rows[s]?.[i] ?? ''))]))},
-        model:{height:String(p.model?.height ?? ''),weight:String(p.model?.weight ?? ''),size:p.model?.size ?? ''},start:'',end:''},
-      published:p.measure || p.model ? {measure:p.measure,model:p.model,start:'',end:''} : null
+        model:{height:String(p.model?.height ?? ''),weight:String(p.model?.weight ?? ''),size:p.model?.size ?? ''},start:'',end:'',pricing:defaultPricing(p,true)},
+      published:p.measure || p.model ? {measure:p.measure,model:p.model,start:'',end:'',pricing:defaultPricing(p,false)} : null
     }]))};
   }
   function shape(value, p, draft) {
     if (!value || typeof value !== 'object' || typeof value.start !== 'string' || typeof value.end !== 'string') return false;
+    if (!value.pricing || !['regular','discount','sale'].every(key => typeof value.pricing[key] === (draft ? 'string' : 'number')) || (!draft && !pricingValid(value.pricing))) return false;
     const measure = value.measure;
     if (draft && !measure) return false;
     if (measure && (JSON.stringify(measure.cols) !== JSON.stringify(p.cols) || !measure.rows || !p.sizes.every(s => Array.isArray(measure.rows[s]) && measure.rows[s].length === p.cols.length && measure.rows[s].every(v => draft ? typeof v === 'string' : typeof v === 'number' && number(v))))) return false;
@@ -52,6 +66,14 @@ function createSizeStore(catalog) {
   function read(raw) {
     if (raw === null) return seed();
     const data = JSON.parse(raw);
+    // Older saved reviews have no pricing fields. Add original catalog prices
+    // without changing their draft, approval status, published sizes or dates.
+    if (data?.version === 1 && data.items) catalog.forEach(p => {
+      const item = data.items[p.itemId];
+      for (const field of ['draft','published']) {
+        if (item?.[field] && !Object.hasOwn(item[field], 'pricing')) item[field].pricing = defaultPricing(p,field === 'draft');
+      }
+    });
     if (data.version !== 1 || !Number.isInteger(data.revision) || !data.items || !catalog.every(p => {
       const item = data.items[p.itemId];
       return item && ['미입력','검수 대기','검수 완료','수정 요청'].includes(item.status) && typeof item.note === 'string' && shape(item.draft,p,true) && (item.published === null || shape(item.published,p,false));
@@ -60,7 +82,7 @@ function createSizeStore(catalog) {
   }
   function today() { const d = new Date(); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'); }
   function visible(item) { const p = item?.published, day = today(); return p && (!p.start || p.start <= day) && (!p.end || p.end >= day) ? p : null; }
-  return {key,read,seed,errors,normalize,number,visible};
+  return {key,read,seed,errors,normalize,number,visible,sellingPrice,pricingValid};
 }
 const catalog = [
   {
@@ -110,7 +132,9 @@ const catalog = [
       "height": 168,
       "weight": 54,
       "size": "M"
-    }
+    },
+    "price": 49900,
+    "discount": 20
   },
   {
     "itemId": "1002",
@@ -150,7 +174,9 @@ const catalog = [
         ]
       }
     },
-    "model": null
+    "model": null,
+    "price": 19900,
+    "discount": 10
   },
   {
     "itemId": "1003",
@@ -170,7 +196,9 @@ const catalog = [
       "height": 172,
       "weight": 56,
       "size": "M"
-    }
+    },
+    "price": 39900,
+    "discount": 15
   },
   {
     "itemId": "1004",
@@ -202,7 +230,9 @@ const catalog = [
       "height": 166,
       "weight": 50,
       "size": "FREE"
-    }
+    },
+    "price": 59900,
+    "discount": 25
   },
   {
     "itemId": "1005",
@@ -217,7 +247,9 @@ const catalog = [
       "총장"
     ],
     "measure": null,
-    "model": null
+    "model": null,
+    "price": 34900,
+    "discount": 0
   },
   {
     "itemId": "1006",
@@ -231,7 +263,9 @@ const catalog = [
       "세로"
     ],
     "measure": null,
-    "model": null
+    "model": null,
+    "price": 29900,
+    "discount": 30
   }
 ];
 const store = createSizeStore(catalog);
@@ -264,6 +298,7 @@ function render() {
     ${item.note ? `<div class="note">수정 요청 사유: ${escapeHTML(item.note)}</div>` : ''}
     <p class="required">모든 항목을 입력해주세요.</p>
     <form id="form" novalidate><label>상품 번호<select id="item-id">${catalog.map(product => `<option value="${product.itemId}" ${product.itemId === selected ? 'selected' : ''}>${product.itemId} · ${escapeHTML(product.name)}</option>`).join('')}</select></label>
+    <fieldset class="section" ${locked ? 'disabled' : ''}><legend>가격 정보</legend><div class="fields"><label>정가 (원)<input name="regular" type="number" min="1" step="1" max="9007199254740991" required aria-describedby="pricing-note pricing-error" value="${escapeHTML(draft.pricing.regular)}"></label><label>할인율 (%)<input name="discount" type="number" min="0" max="100" step="any" required aria-describedby="pricing-note pricing-error" value="${escapeHTML(draft.pricing.discount)}"></label><label>판매가 (원)<input name="sale" type="number" readonly aria-readonly="true" aria-describedby="pricing-note pricing-error" value="${escapeHTML(draft.pricing.sale)}"></label></div><p class="summary" id="pricing-note">판매가는 정가와 할인율로 자동 계산됩니다. 기존 고객 페이지와 동일하게 100원 단위로 반올림합니다.</p><p class="error" id="pricing-error" aria-live="polite"></p></fieldset>
     <fieldset class="section" ${locked ? 'disabled' : ''}><legend>실측 사이즈 (cm)</legend><div class="scroll"><table><thead><tr><th scope="col">사이즈</th>${p.cols.map(c => `<th scope="col">${escapeHTML(c)}</th>`).join('')}</tr></thead><tbody>${p.sizes.map((size, row) => `<tr><th scope="row">${escapeHTML(size)}</th>${p.cols.map((col, index) => `<td><input name="measure-${row}-${index}" data-number type="number" step="any" min="1" max="200" required aria-label="${escapeHTML(size)} ${escapeHTML(col)} (cm)" aria-describedby="number-error" value="${escapeHTML(draft.measure.rows[size][index])}"></td>`).join('')}</tr>`).join('')}</tbody></table></div>
     <p class="error" id="number-error" aria-live="polite"></p></fieldset>
     <fieldset class="section" ${locked ? 'disabled' : ''}><legend>모델 착용 정보</legend><div class="fields"><label>모델 키 (cm)<input name="height" data-number type="number" step="any" min="1" max="200" required aria-describedby="number-error" value="${escapeHTML(draft.model.height)}"></label><label>몸무게 (kg)<input name="weight" data-number type="number" step="any" min="1" max="200" required aria-describedby="number-error" value="${escapeHTML(draft.model.weight)}"></label><label>착용 사이즈<select name="size" required><option value="">선택해주세요</option>${p.sizes.map(s => `<option ${draft.model.size === s ? 'selected' : ''}>${escapeHTML(s)}</option>`).join('')}</select></label></div></fieldset>
@@ -281,16 +316,20 @@ function render() {
 }
 function formValue() {
   const form = $('form').elements, p = catalog.find(p => p.itemId === selected);
-  return { measure: { cols: p.cols, rows: Object.fromEntries(p.sizes.map((size, row) => [size, p.cols.map((_, col) => form.namedItem(`measure-${row}-${col}`).value)])) }, model: { height: form.namedItem('height').value, weight: form.namedItem('weight').value, size: form.namedItem('size').value }, start: form.namedItem('start').value, end: form.namedItem('end').value };
+  return { measure: { cols: p.cols, rows: Object.fromEntries(p.sizes.map((size, row) => [size, p.cols.map((_, col) => form.namedItem(`measure-${row}-${col}`).value)])) }, model: { height: form.namedItem('height').value, weight: form.namedItem('weight').value, size: form.namedItem('size').value }, start: form.namedItem('start').value, end: form.namedItem('end').value, pricing: {regular:form.namedItem('regular').value,discount:form.namedItem('discount').value,sale:form.namedItem('sale').value} };
 }
 function validateForm() {
   if (!$('form')) return;
+  const fields = $('form').elements;
+  fields.namedItem('sale').value = String(store.sellingPrice(fields.namedItem('regular').value,fields.namedItem('discount').value));
   const value = formValue(), errors = store.errors(value, catalog.find(p => p.itemId === selected));
+  $('pricing-error').textContent = errors.pricing && value.pricing.regular !== '' && value.pricing.discount !== '' ? '정가는 1원 이상의 정수, 할인율은 0~100 사이의 숫자로 입력해주세요' : '';
+  for (const name of ['regular','discount','sale']) fields.namedItem(name).setAttribute('aria-invalid', errors.pricing && value.pricing[name] !== '');
   $('number-error').textContent = errors.number ? '숫자(cm)로 입력해주세요' : '';
   $('date-error').textContent = errors.date ? '노출 기간을 확인해 주세요' : '';
   $('form').querySelectorAll('[data-number]').forEach(input => input.setAttribute('aria-invalid', input.value !== '' && !store.number(input.value)));
   for (const name of ['start', 'end']) $('form').elements.namedItem(name).setAttribute('aria-invalid', errors.date);
-  if ($('request')) $('request').disabled = role !== '작성자' || snapshot.items[selected].status === '검수 대기' || errors.missing || errors.number || errors.date;
+  if ($('request')) $('request').disabled = role !== '작성자' || snapshot.items[selected].status === '검수 대기' || errors.missing || errors.number || errors.date || errors.pricing;
 }
 function transition(action) {
   const next = structuredClone(snapshot), item = next.items[selected], p = catalog.find(p => p.itemId === selected);
